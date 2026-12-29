@@ -1,64 +1,29 @@
 name: CI
-
 on:
   push:
     branches: [master]
   pull_request:
     branches: [master]
-
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  build:
-    name: Install, typecheck, build
+  verify:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [22]
-
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          version: 11.21.0
-          run_install: false
-
-      - name: Setup Node ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: pnpm
-
-      # The lockfile pins the DSH packages this build is verified against
-      # (currently 0.2.1-rc.1); the plugin's peer range is a floor only.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      # Regression tests for the wait/stall core logic (issue #1). They import
-      # src/core.ts directly via Node type stripping — no build step required.
-      - name: Test
-        run: pnpm test
-
-      - name: Build
-        run: pnpm build
-
-      # The artifact itself must mount: check:compat proves provenance, not loadability.
-      - name: Smoke test the built bundle
-        run: pnpm smoke
-
-      - name: Pack
-        run: pnpm pack --pack-destination .
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: dsh-session-bridge-${{ matrix.node-version }}
-          path: |
-            dsh-session-bridge-*.tgz
-            lib/
-          if-no-files-found: ignore
+          node-version: '24'
+      - run: npm install --global pnpm@11.21.0 --ignore-scripts
+      # 显式执行已审阅的构建与测试，安装阶段不触发生命周期脚本。
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - run: node --experimental-strip-types --test scripts/test-local-timers.mjs
+      - run: node --test maintenance/test-sync-upstream.mjs
+      - run: pnpm smoke

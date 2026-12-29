@@ -1,0 +1,98 @@
+name: Sync upstream safely
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      base: ${{ steps.plan.outputs.base }}
+      upstream: ${{ steps.plan.outputs.upstream }}
+      tree: ${{ steps.plan.outputs.tree }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - id: plan
+        name: Prepare conflict-free candidate
+        run: node maintenance/sync-upstream.mjs plan
+      # 候选代码只在只读令牌的隔离作业中执行，不注入任何发布密钥。
+      - name: Validate candidate
+        if: steps.plan.outputs.changed == 'true'
+        run: |
+          npm install --global pnpm@11.21.0 --ignore-scripts
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm typecheck
+          pnpm build
+          pnpm test
+          node --experimental-strip-types --test scripts/test-local-timers.mjs
+          node --test maintenance/test-sync-upstream.mjs
+          pnpm smoke
+          git diff --exit-code HEAD --
+          test -z "$(git ls-files --others --exclude-standard)"
+
+  publish:
+    needs: validate
+    if: needs.validate.result == 'success' && needs.validate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      # 在新 runner 重建相同树；这里不安装依赖、不运行候选测试或构建。
+      - name: Recreate verified tree
+        env:
+          SYNC_BASE: ${{ needs.validate.outputs.base }}
+          SYNC_UPSTREAM: ${{ needs.validate.outputs.upstream }}
+          SYNC_TREE: ${{ needs.validate.outputs.tree }}
+        run: node maintenance/sync-upstream.mjs publish
+      - name: Push without force
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git -c core.hooksPath=/dev/null push origin HEAD:refs/heads/master
+
+  notify:
+    needs: [validate, publish]
+    if: always() && (needs.validate.result == 'failure' || needs.publish.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      # 不检出候选内容；只使用固定脚本报告本轮运行链接。
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const title = '上游同步需要人工处理';
+            const body = '自动同步已停止，主分支未被强制覆盖。可能原因：合并冲突、维护文件变化、验证失败或分支并发变化。\n\n运行记录：' + context.serverUrl + '/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId;
+            const issues = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', creator: 'github-actions[bot]', per_page: 100 });
+            const old = issues.data.find(item => item.title === title && !item.pull_request);
+            if (old) await github.rest.issues.createComment({ ...context.repo, issue_number: old.number, body });
+            else await github.rest.issues.create({ ...context.repo, title, body });
