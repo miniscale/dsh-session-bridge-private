@@ -111,6 +111,7 @@ test('工作流只在验证成功后写入，写入作业不执行候选依赖',
   const validate = workflow.split('  validate:')[1].split('  publish:')[0]
   const publisher = workflow.split('  publish:')[1].split('  notify:')[0]
   assert.ok(publisher.includes("needs.validate.result == 'success'"))
+  assert.ok(publisher.includes('ref: ${{ github.sha }}'))
   for (const forbidden of ['contents: write', 'secrets.', 'GH_TOKEN:']) assert.ok(!validate.includes(forbidden))
   for (const forbidden of ['run: pnpm', 'pnpm install', 'pnpm test', 'pnpm build']) assert.ok(!publisher.includes(forbidden))
   assert.ok(publisher.includes('push origin HEAD:refs/heads/master'))
